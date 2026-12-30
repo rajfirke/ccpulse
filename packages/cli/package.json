@@ -1,0 +1,22 @@
+{
+  "name": "ccpulse",
+  "version": "0.1.0",
+  "description": "Workspace-first Claude Code session monitor — CLI + local web UI",
+  "type": "module",
+  "bin": {
+    "ccpulse": "./dist/index.js"
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --clean --target node22",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@ccpulse/core": "*",
+    "@ccpulse/server": "*",
+    "picocolors": "^1.1.0"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

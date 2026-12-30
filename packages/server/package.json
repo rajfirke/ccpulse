@@ -1,0 +1,26 @@
+{
+  "name": "@ccpulse/server",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "ui"],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean --target node22"
+  },
+  "dependencies": {
+    "@ccpulse/core": "*",
+    "fastify": "^5.2.0",
+    "@fastify/static": "^8.0.0",
+    "@fastify/websocket": "^11.0.0"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

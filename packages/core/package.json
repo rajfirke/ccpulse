@@ -1,0 +1,22 @@
+{
+  "name": "@ccpulse/core",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "pricing-snapshot.json"],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean --target node22 --external node:sqlite",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}
