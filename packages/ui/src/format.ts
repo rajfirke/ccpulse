@@ -25,6 +25,7 @@ export function formatAgo(ts: number | null): string {
   return `${Math.floor(d / 30)}mo ago`;
 }
 
+/** Long spans: "2h 5m", "3d 4h". */
 export function formatDuration(ms: number): string {
   if (ms < 0) ms = 0;
   const m = Math.floor(ms / 60_000);
@@ -33,6 +34,24 @@ export function formatDuration(ms: number): string {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ${m % 60}m`;
   return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/** Agent-sized durations: "45s", "3m 10s". */
+export function formatSeconds(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const m = Math.floor(total / 60);
+  if (m < 60) return `${m}m ${total % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+export function formatClock(ts: number): string {
+  return new Date(ts).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 export function shortModel(model: string | null): string {
@@ -64,23 +83,46 @@ export function totalTokens(u: {
   return u.input + u.output + u.cacheWrite + u.cacheRead;
 }
 
-export const STATE_COLOR: Record<SessionState, string> = {
-  busy: "var(--green)",
-  idle: "var(--yellow)",
-  "needs-input": "var(--magenta)",
-  ended: "var(--dim)",
-  unknown: "var(--dim)",
-};
-
-export const STATE_LABEL: Record<SessionState, string> = {
-  busy: "busy",
-  idle: "idle",
-  "needs-input": "needs input",
-  ended: "ended",
-  unknown: "unknown",
-};
-
 export function shortPath(p: string | null): string {
   if (!p) return "—";
   return p.replace(/^\/Users\/[^/]+/, "~");
+}
+
+/** Status is reserved for state. Glyph + label always accompany the color. */
+export const STATE_LABEL: Record<SessionState, string> = {
+  busy: "Busy",
+  idle: "Idle",
+  "needs-input": "Needs input",
+  ended: "Ended",
+  unknown: "Unknown",
+};
+
+export const STATE_GLYPH: Record<SessionState, string> = {
+  busy: "●",
+  idle: "○",
+  "needs-input": "◆",
+  ended: "–",
+  unknown: "?",
+};
+
+/** Agent type with a fallback, so untyped agents still get a name. */
+export function typeName(agentType: string | null): string {
+  return agentType ?? "agent";
+}
+
+/** First-seen order of agent types within one session. Colors follow this order. */
+export function typeOrder(agents: { agentType: string | null }[]): string[] {
+  const seen: string[] = [];
+  for (const a of agents) {
+    const t = typeName(a.agentType);
+    if (!seen.includes(t)) seen.push(t);
+  }
+  return seen;
+}
+
+/** Categorical slots 1-6 in fixed order; anything past six folds into "Other". */
+export function categoryVar(type: string, order: string[]): string {
+  const idx = order.indexOf(type);
+  if (idx < 0 || idx >= 6) return "var(--cat-other)";
+  return `var(--cat-${idx + 1})`;
 }

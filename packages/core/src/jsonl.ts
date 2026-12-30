@@ -1,14 +1,30 @@
-import { createReadStream } from "node:fs";
-import { statSync } from "node:fs";
+import { createReadStream, statSync } from "node:fs";
 import { createInterface } from "node:readline";
-import type { Session, TokenUsage, Turn } from "./types.js";
+import type { Prompt, PromptKind, Session, TokenUsage, Turn } from "./types.js";
+
+/** An Agent/Task tool call made by the parent session, keyed by its tool_use id. */
+export interface AgentCall {
+  subagentType: string | null;
+  description: string | null;
+  model: string | null;
+  prompt: string | null;
+}
 
 export interface ParsedSession {
   session: Omit<Session, "costUsd">;
   turns: Turn[];
+  prompts: Prompt[];
+  agentCalls: Map<string, AgentCall>;
+  /** Deduplicated usage per model, so each message can be priced on its own model. */
+  modelUsage: Map<string, { messages: number; usage: TokenUsage }>;
 }
 
-const MAX_TEXT = 20_000;
+const MAX_TEXT = 20_000;        // assistant text kept per turn
+const MAX_PROMPT = 200_000;     // user prompts are kept in full (up to a generous cap)
+const MAX_AGENT_PROMPT = 4_000; // the brief handed to an agent
+const AGENT_TOOLS = new Set(["Agent", "Task"]);
+const COMMAND_RE = /^<command-(?:name|message)>/;
+const INJECTED_RE = /^(?:<system-reminder>|<local-command-stdout>|<local-command-caveat>|Caveat: The messages below)/;
 
 export function emptyUsage(): TokenUsage {
   return { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, thinking: 0 };
@@ -52,6 +68,25 @@ function toolUsesFromContent(content: unknown): string[] {
   return names;
 }
 
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+
+function collectAgentCalls(content: unknown, out: Map<string, AgentCall>): void {
+  if (!Array.isArray(content)) return;
+  for (const b of content) {
+    if (!b || typeof b !== "object") continue;
+    const blk = b as { type?: unknown; name?: unknown; id?: unknown; input?: unknown };
+    if (blk.type !== "tool_use" || typeof blk.name !== "string" || !AGENT_TOOLS.has(blk.name)) continue;
+    if (typeof blk.id !== "string") continue;
+    const input = (blk.input ?? {}) as Record<string, unknown>;
+    out.set(blk.id, {
+      subagentType: str(input.subagent_type),
+      description: str(input.description),
+      model: str(input.model),
+      prompt: str(input.prompt)?.slice(0, MAX_AGENT_PROMPT) ?? null,
+    });
+  }
+}
+
 function toEpoch(ts: unknown): number | null {
   if (typeof ts === "number") return ts;
   if (typeof ts === "string") {
@@ -60,6 +95,28 @@ function toEpoch(ts: unknown): number | null {
   }
   return null;
 }
+
+/**
+ * Decide whether a user line is something the user typed.
+ * Tool results, injected reminders and meta lines are "other" and never counted as prompts.
+ */
+export function classifyUserContent(content: unknown, isMeta: boolean): { kind: PromptKind; text: string | null } {
+  if (isMeta) return { kind: "other", text: null };
+  if (Array.isArray(content)) {
+    for (const b of content) {
+      if (b && typeof b === "object" && (b as { type?: unknown }).type === "tool_result") {
+        return { kind: "other", text: null };
+      }
+    }
+  }
+  const raw = textFromContent(content);
+  const text = raw?.trim() ?? "";
+  if (!text || INJECTED_RE.test(text)) return { kind: "other", text: null };
+  if (COMMAND_RE.test(text)) return { kind: "command", text: text.slice(0, MAX_PROMPT) };
+  return { kind: "prompt", text: text.slice(0, MAX_PROMPT) };
+}
+
+type LineKind = "user" | "assistant" | "title" | "route" | null;
 
 /**
  * Cheap pre-filter for legacy type-first lines. Returns false for the bulky
@@ -77,10 +134,7 @@ function worthParsing(line: string): boolean {
   );
 }
 
-/**
- * Stream-parse one session JSONL file into an aggregate + turns.
- * Cheap prefix checks skip the huge api-request-* blob lines before JSON.parse.
- */
+/** Stream-parse one session JSONL file into an aggregate, turns, prompts and agent calls. */
 export async function parseSessionFile(
   filePath: string,
   projectDir: string,
@@ -101,6 +155,8 @@ export async function parseSessionFile(
     turnCount: 0,
     assistantTurns: 0,
     toolCalls: 0,
+    agentCount: 0,
+    models: [],
     usage: emptyUsage(),
     toolHistogram: {},
     firstTs: null,
@@ -110,6 +166,9 @@ export async function parseSessionFile(
     sizeBytes: st.size,
   };
   const turns: Turn[] = [];
+  const prompts: Prompt[] = [];
+  const agentCalls = new Map<string, AgentCall>();
+  const modelUsage = new Map<string, { messages: number; usage: TokenUsage }>();
   const seenMessageIds = new Set<string>();
   let seq = 0;
 
@@ -133,15 +192,12 @@ export async function parseSessionFile(
     if (kind !== "user" && kind !== "assistant" && kind !== "ai-title" && kind !== "api-request-route") {
       continue;
     }
-    const isUser = kind === "user";
-    const isTitle = kind === "ai-title";
-    const isRoute = kind === "api-request-route";
 
-    if (isTitle) {
+    if (kind === "ai-title") {
       if (typeof d.aiTitle === "string" && d.aiTitle) session.title = d.aiTitle;
       continue;
     }
-    if (isRoute) {
+    if (kind === "api-request-route") {
       if (typeof d.provider === "string") session.provider = d.provider;
       continue;
     }
@@ -158,59 +214,71 @@ export async function parseSessionFile(
 
     const msg = (d.message ?? {}) as Record<string, unknown>;
 
-    if (isUser) {
-      session.turnCount++;
-      const text = textFromContent(msg.content);
-      if (session.firstPrompt === null && text && d.isMeta !== true) {
-        const trimmed = text.trim();
-        if (trimmed && !trimmed.startsWith("<local-command")) {
-          session.firstPrompt = trimmed.slice(0, 500);
+    if (kind === "user") {
+      const c = classifyUserContent(msg.content, d.isMeta === true);
+      const seqNo = seq++;
+      if (c.kind !== "other") {
+        session.turnCount++;
+        if (c.kind === "prompt" && session.firstPrompt === null && c.text) {
+          session.firstPrompt = c.text.slice(0, 500);
         }
+        if (c.text) prompts.push({ seq: seqNo, ts, text: c.text, kind: c.kind });
       }
       turns.push({
         sessionId: session.id,
-        seq: seq++,
+        seq: seqNo,
         role: "user",
         ts,
-        text: text ? text.slice(0, MAX_TEXT) : null,
+        text: c.text,
         toolUses: [],
         model: null,
         usage: null,
         stopReason: null,
         messageId: null,
+        kind: c.kind,
       });
-    } else {
-      session.assistantTurns++;
-      const model = typeof msg.model === "string" ? msg.model : null;
-      if (model) session.model = model;
-      const messageId = typeof msg.id === "string" ? msg.id : null;
-      const usage = emptyUsage();
-      if (messageId && seenMessageIds.has(messageId)) {
-        // duplicate write of the same API message — don't double count
-      } else {
-        if (messageId) seenMessageIds.add(messageId);
-        addUsage(usage, msg.usage as Record<string, unknown> | undefined);
-        addUsage(session.usage, msg.usage as Record<string, unknown> | undefined);
-      }
-      const tools = toolUsesFromContent(msg.content);
-      for (const t of tools) session.toolHistogram[t] = (session.toolHistogram[t] ?? 0) + 1;
-      const stopReason = typeof msg.stop_reason === "string" ? msg.stop_reason : null;
-      if (stopReason) session.lastStopReason = stopReason;
-      turns.push({
-        sessionId: session.id,
-        seq: seq++,
-        role: "assistant",
-        ts,
-        text: textFromContent(msg.content)?.slice(0, MAX_TEXT) ?? null,
-        toolUses: tools,
-        model,
-        usage,
-        stopReason,
-        messageId,
-      });
+      continue;
     }
+
+    // assistant line
+    session.assistantTurns++;
+    const model = typeof msg.model === "string" ? msg.model : null;
+    if (model) session.model = model;
+    const messageId = typeof msg.id === "string" ? msg.id : null;
+    const usage = emptyUsage();
+    if (!(messageId && seenMessageIds.has(messageId))) {
+      if (messageId) seenMessageIds.add(messageId);
+      addUsage(usage, msg.usage as Record<string, unknown> | undefined);
+      addUsage(session.usage, msg.usage as Record<string, unknown> | undefined);
+      // "<synthetic>" is Claude Code's placeholder for messages that made no API call.
+      const key = model ?? "unknown";
+      if (key !== "<synthetic>") {
+        const entry = modelUsage.get(key) ?? { messages: 0, usage: emptyUsage() };
+        entry.messages++;
+        addUsage(entry.usage, msg.usage as Record<string, unknown> | undefined);
+        modelUsage.set(key, entry);
+      }
+    }
+    const tools = toolUsesFromContent(msg.content);
+    for (const t of tools) session.toolHistogram[t] = (session.toolHistogram[t] ?? 0) + 1;
+    collectAgentCalls(msg.content, agentCalls);
+    const stopReason = typeof msg.stop_reason === "string" ? msg.stop_reason : null;
+    if (stopReason) session.lastStopReason = stopReason;
+    turns.push({
+      sessionId: session.id,
+      seq: seq++,
+      role: "assistant",
+      ts,
+      text: textFromContent(msg.content)?.slice(0, MAX_TEXT) ?? null,
+      toolUses: tools,
+      model,
+      usage,
+      stopReason,
+      messageId,
+      kind: null,
+    });
   }
 
   session.toolCalls = Object.values(session.toolHistogram).reduce((a, b) => a + b, 0);
-  return { session, turns };
+  return { session, turns, prompts, agentCalls, modelUsage };
 }

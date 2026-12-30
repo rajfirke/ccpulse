@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 export type SessionState = "busy" | "idle" | "needs-input" | "ended" | "unknown";
+export type PromptKind = "prompt" | "command" | "other";
 
 export interface TokenUsage {
   input: number;
@@ -28,9 +29,15 @@ export interface WorkspaceSummary extends Workspace {
   pricedCount: number;
 }
 
+export interface ModelUsage {
+  model: string;
+  messages: number;
+  usage: TokenUsage;
+  costUsd: number | null;
+}
+
 export interface SessionSummary {
   id: string;
-  filePath: string;
   cwd: string | null;
   gitBranch: string | null;
   title: string | null;
@@ -41,6 +48,8 @@ export interface SessionSummary {
   turnCount: number;
   assistantTurns: number;
   toolCalls: number;
+  agentCount: number;
+  models: ModelUsage[];
   usage: TokenUsage;
   toolHistogram: Record<string, number>;
   firstTs: number | null;
@@ -52,19 +61,48 @@ export interface SessionSummary {
   state: SessionState;
 }
 
-export interface Turn {
-  sessionId: string;
-  seq: number;
-  role: "user" | "assistant";
-  ts: number | null;
-  text: string | null;
-  toolUses: string[];
+export interface Subagent {
+  agentId: string;
+  agentType: string | null;
+  description: string | null;
   model: string | null;
-  stopReason: string | null;
+  prompt: string | null;
+  turns: number;
+  toolCalls: number;
+  toolHistogram: Record<string, number>;
+  usage: TokenUsage;
+  firstTs: number | null;
+  lastTs: number | null;
+  finished: boolean | null;
+  lastStopReason: string | null;
+  models: ModelUsage[];
+  costUsd: number | null;
+}
+
+export interface Prompt {
+  seq: number;
+  ts: number | null;
+  text: string;
+  kind: PromptKind;
+}
+
+export interface AgentStats {
+  count: number;
+  finished: number;
+  unknownStatus: number;
+  totalTokens: number;
+  costUsd: number | null;
+  pricedCount: number;
+  avgDurationMs: number | null;
+  models: string[];
+  topTools: { name: string; count: number }[];
+  longest: { agentId: string; durationMs: number } | null;
 }
 
 export interface SessionDetail extends SessionSummary {
-  turns: Turn[];
+  subagents: Subagent[];
+  prompts: Prompt[];
+  agentStats: AgentStats;
 }
 
 export interface SearchHit {
@@ -101,7 +139,7 @@ async function get<T>(url: string): Promise<T> {
 
 export const api = {
   sessions: () => get<SessionSummary[]>("/api/sessions"),
-  session: (id: string) => get<SessionDetail>(`/api/sessions/${id}`),
+  session: (id: string) => get<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`),
   workspaces: () => get<WorkspaceSummary[]>("/api/workspaces"),
   stats: (days: number) => get<StatsResponse>(`/api/stats?days=${days}`),
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
@@ -112,7 +150,7 @@ export interface LiveEvent {
   sessionId?: string;
 }
 
-/** Subscribe to the server's live feed; reconnects automatically. */
+/** Subscribe to the server's live feed; reconnects automatically. Returns connection state. */
 export function useLiveEvents(onEvent: (e: LiveEvent) => void): boolean {
   const cb = useRef(onEvent);
   cb.current = onEvent;
@@ -131,7 +169,7 @@ export function useLiveEvents(onEvent: (e: LiveEvent) => void): boolean {
         try {
           cb.current(JSON.parse(msg.data as string) as LiveEvent);
         } catch {
-          // ignore
+          // ignore malformed frames
         }
       };
       ws.onclose = () => {

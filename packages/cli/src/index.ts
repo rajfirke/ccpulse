@@ -13,6 +13,8 @@ import {
   cmdStatus,
   cmdTop,
   cmdWatch,
+  cmdAgents,
+  cmdPrompts,
 } from "./commands.js";
 
 const HELP = `${pc.bold(pc.cyan("ccpulse"))} — workspace-first Claude Code session monitor
@@ -23,6 +25,8 @@ ${pc.bold("Commands:")}
   status                 Workspace tree with live sessions (default)
   sessions, ls           Session table (--all, --json, --workspace <q>)
   show <id>              Session detail + recent turns (--turns N)
+  agents <id>            Agents fanned out by a session, with per-agent stats (--json)
+  prompts <id>           Every prompt you typed in a session, in full (--json)
   stats                  Per-workspace usage & cost (--days N)
   search <query>         Full-text search across all transcripts
   top                    Live view of running sessions
@@ -95,6 +99,10 @@ async function main(): Promise<void> {
       return cmdTop();
     case "watch":
       return cmdWatch(flags);
+    case "agents":
+      return cmdAgents(args[0], flags);
+    case "prompts":
+      return cmdPrompts(args[0], flags);
     case "resume":
       return cmdResume(args[0], flags);
     case "serve":

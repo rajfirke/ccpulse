@@ -1,131 +1,226 @@
 import { useEffect, useState } from "react";
-import { api, type SessionDetail as Detail, type Turn } from "../api";
+import { api, type SessionDetail as Detail } from "../api";
 import {
-  STATE_COLOR,
-  STATE_LABEL,
+  formatClock,
   formatCost,
   formatDuration,
   formatTokens,
   sessionTitle,
   shortModel,
   shortPath,
+  totalTokens,
 } from "../format";
+import { AgentsSection } from "./AgentsSection";
+import { CopyId } from "./CopyId";
+import { PromptsPanel } from "./PromptsPanel";
+import { Section } from "./Section";
+import { StatePill } from "./StatePill";
+
+interface Kpi {
+  label: string;
+  value: string;
+  sub?: string;
+}
 
 export function SessionDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [visibleTurns, setVisibleTurns] = useState(40);
 
   useEffect(() => {
     setDetail(null);
     setError(null);
-    setVisibleTurns(40);
     api.session(id).then(setDetail).catch((e: unknown) => setError(String(e)));
   }, [id]);
 
+  const closeBtn = (
+    <button type="button" className="icon-btn" onClick={onClose} aria-label="Close details">
+      ×
+    </button>
+  );
+
   if (error) {
     return (
-      <aside className="drawer">
-        <div className="drawer-head">
-          <span>Error</span>
-          <button className="close" onClick={onClose}>×</button>
-        </div>
-        <div className="empty">{error}</div>
+      <aside className="drawer" aria-label="Session details">
+        <header className="drawer-head">
+          <div className="drawer-title-wrap">
+            <h2 className="drawer-title">Could not load this session</h2>
+          </div>
+          {closeBtn}
+        </header>
+        <p className="muted pad">{error}</p>
       </aside>
     );
   }
+
   if (!detail) {
     return (
-      <aside className="drawer">
-        <div className="drawer-head">
-          <span>Loading…</span>
-          <button className="close" onClick={onClose}>×</button>
-        </div>
+      <aside className="drawer" aria-label="Session details">
+        <header className="drawer-head">
+          <div className="drawer-title-wrap">
+            <h2 className="drawer-title">Loading</h2>
+          </div>
+          {closeBtn}
+        </header>
       </aside>
     );
   }
 
   const d = detail;
+  const commands = d.prompts.filter((p) => p.kind === "command").length;
+  const span = d.firstTs !== null && d.lastTs !== null ? formatDuration(d.lastTs - d.firstTs) : "—";
   const maxTool = Math.max(1, ...Object.values(d.toolHistogram));
-  const turns = d.turns.slice(-visibleTurns);
+  const branch = d.gitBranch && d.gitBranch !== "HEAD" ? d.gitBranch : null;
+  const unpriced = d.models.filter((m) => m.costUsd === null && totalTokens(m.usage) > 0).map((m) => m.model);
+  const modelCount = d.models.length;
+
+  const costSub =
+    d.costUsd === null
+      ? "no price for these models"
+      : unpriced.length
+        ? `excludes ${unpriced.length} unpriced`
+        : `${modelCount} ${modelCount === 1 ? "model" : "models"}, all priced`;
+
+  const kpis: Kpi[] = [
+    {
+      label: "Agents fanned out",
+      value: String(d.agentCount),
+      sub: d.agentStats.count ? `${d.agentStats.finished} finished` : "none launched",
+    },
+    {
+      label: "Prompts you typed",
+      value: String(d.prompts.length),
+      sub: commands ? `incl. ${commands} commands` : "no commands",
+    },
+    { label: "Tool calls", value: String(d.toolCalls), sub: "including agents" },
+    { label: "Cost", value: formatCost(d.costUsd), sub: costSub },
+    { label: "Input", value: formatTokens(d.usage.input), sub: "tokens, incl. agents" },
+    { label: "Output", value: formatTokens(d.usage.output), sub: "tokens, incl. agents" },
+    {
+      label: "Cache read",
+      value: formatTokens(d.usage.cacheRead),
+      sub: `${formatTokens(d.usage.cacheWrite)} written`,
+    },
+    { label: "Span", value: span, sub: d.firstTs !== null ? formatClock(d.firstTs) : undefined },
+  ];
+
+  const tools = Object.entries(d.toolHistogram)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12);
 
   return (
-    <aside className="drawer">
-      <div className="drawer-head">
-        <span className="drawer-title" title={sessionTitle(d)}>{sessionTitle(d)}</span>
-        <button className="close" onClick={onClose}>×</button>
-      </div>
+    <aside className="drawer" aria-label="Session details">
+      <header className="drawer-head">
+        <div className="drawer-title-wrap">
+          <h2 className="drawer-title" title={sessionTitle(d)}>
+            {sessionTitle(d)}
+          </h2>
+        </div>
+        {closeBtn}
+      </header>
 
       <div className="drawer-body">
-        <div className="badge-row">
-          <span className="badge" style={{ color: STATE_COLOR[d.state], borderColor: STATE_COLOR[d.state] }}>
-            ● {STATE_LABEL[d.state]}
-          </span>
+        <div className="badges">
+          <StatePill state={d.state} />
           <span className="badge">{d.workspace.name}</span>
           <span className="badge">{shortModel(d.model)}</span>
-          {d.gitBranch && d.gitBranch !== "HEAD" && <span className="badge">{d.gitBranch}</span>}
+          {modelCount > 1 && <span className="badge">{modelCount} models</span>}
+          {branch && <span className="badge">{branch}</span>}
+        </div>
+
+        <div className="kpis">
+          {kpis.map((k) => (
+            <div className="kpi" key={k.label}>
+              <div className="kpi-value">{k.value}</div>
+              <div className="kpi-label">{k.label}</div>
+              {k.sub && <div className="kpi-sub">{k.sub}</div>}
+            </div>
+          ))}
         </div>
 
         <dl className="kv">
-          <dt>session</dt><dd className="mono">{d.id}</dd>
-          <dt>cwd</dt><dd className="mono">{shortPath(d.cwd)}</dd>
-          <dt>model</dt><dd>{d.model ?? "—"} {d.provider && <span className="cell-dim">via {d.provider}</span>}</dd>
-          <dt>version</dt><dd>{d.version ?? "—"}</dd>
-          <dt>active</dt>
+          <dt>Session ID</dt>
           <dd>
-            {d.firstTs && d.lastTs ? `${formatDuration(d.lastTs - d.firstTs)} span` : "—"}
+            <CopyId id={d.id} className="inline" />
           </dd>
+          <dt>Folder</dt>
+          <dd className="mono">{shortPath(d.cwd)}</dd>
+          <dt>Provider</dt>
+          <dd>{d.provider ?? "—"}</dd>
+          <dt>Version</dt>
+          <dd>{d.version ?? "—"}</dd>
+          <dt>Started</dt>
+          <dd>{d.firstTs !== null ? formatClock(d.firstTs) : "—"}</dd>
+          <dt>Active</dt>
+          <dd>{d.lastTs !== null ? formatClock(d.lastTs) : "—"}</dd>
         </dl>
 
-        <div className="stat-grid">
-          <div className="stat"><div className="stat-value">{d.turnCount}</div><div className="stat-label">user turns</div></div>
-          <div className="stat"><div className="stat-value">{d.assistantTurns}</div><div className="stat-label">assistant</div></div>
-          <div className="stat"><div className="stat-value">{d.toolCalls}</div><div className="stat-label">tool calls</div></div>
-          <div className="stat"><div className="stat-value">{formatCost(d.costUsd)}</div><div className="stat-label">cost</div></div>
-          <div className="stat"><div className="stat-value">{formatTokens(d.usage.input)}</div><div className="stat-label">input</div></div>
-          <div className="stat"><div className="stat-value">{formatTokens(d.usage.output)}</div><div className="stat-label">output</div></div>
-          <div className="stat"><div className="stat-value">{formatTokens(d.usage.cacheWrite)}</div><div className="stat-label">cache write</div></div>
-          <div className="stat"><div className="stat-value">{formatTokens(d.usage.cacheRead)}</div><div className="stat-label">cache read</div></div>
-        </div>
-
-        {Object.keys(d.toolHistogram).length > 0 && (
-          <div className="tools">
-            <div className="section-title">Tools</div>
-            {Object.entries(d.toolHistogram)
-              .sort((a, b) => b[1] - a[1])
-              .slice(0, 12)
-              .map(([name, count]) => (
-                <div className="tool-row" key={name}>
-                  <span className="tool-name">{name}</span>
-                  <span className="tool-bar">
-                    <span className="tool-fill" style={{ width: `${(count / maxTool) * 100}%` }} />
-                  </span>
-                  <span className="tool-count">{count}</span>
-                </div>
-              ))}
-          </div>
-        )}
-
-        <div className="section-title">Transcript (last {turns.length})</div>
-        <div className="transcript">
-          {turns.map((t: Turn) => (
-            <div key={t.seq} className={`turn turn-${t.role}`}>
-              <div className="turn-head">
-                <span className="turn-role">{t.role === "user" ? "you" : "claude"}</span>
-                <span className="turn-time">{t.ts ? new Date(t.ts).toLocaleString() : ""}</span>
-                {t.toolUses.length > 0 && (
-                  <span className="turn-tools">{t.toolUses.join(", ")}</span>
-                )}
-              </div>
-              {t.text && <div className="turn-text">{t.text}</div>}
-            </div>
-          ))}
-          {d.turns.length > visibleTurns && (
-            <button className="load-more" onClick={() => setVisibleTurns((v) => v + 60)}>
-              Show earlier turns ({d.turns.length - visibleTurns} more)
-            </button>
+        <Section id="models" title="Cost by model" meta={String(modelCount)}>
+          {modelCount ? (
+            <>
+              <table className="stats-table model-table">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th className="num">Messages</th>
+                    <th className="num">Tokens</th>
+                    <th className="num">Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {d.models.map((m) => (
+                    <tr key={m.model}>
+                      <td className="model-name">{m.model}</td>
+                      <td className="num">{m.messages}</td>
+                      <td className="num">{formatTokens(totalTokens(m.usage))}</td>
+                      <td className="num">{formatCost(m.costUsd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td>Total</td>
+                    <td className="num">{d.models.reduce((a, m) => a + m.messages, 0)}</td>
+                    <td className="num">{formatTokens(totalTokens(d.usage))}</td>
+                    <td className="num">{formatCost(d.costUsd)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+              {unpriced.length > 0 && (
+                <p className="muted note">
+                  No price is set for {unpriced.join(", ")}, so those are left out of the total. Add their rates under
+                  pricingOverrides in your ccpulse config to include them.
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="muted">No model usage was recorded.</p>
           )}
-        </div>
+        </Section>
+
+        <AgentsSection
+          agents={d.subagents}
+          stats={d.agentStats}
+          sessionStart={d.firstTs}
+          sessionEnd={d.lastTs}
+        />
+
+        <Section id="tools" title="Tools" meta={String(d.toolCalls)}>
+          {tools.length ? (
+            tools.map(([name, count]) => (
+              <div className="tool-row" key={name}>
+                <span className="tool-name">{name}</span>
+                <span className="tool-bar">
+                  <span className="tool-fill" style={{ width: `${(count / maxTool) * 100}%` }} />
+                </span>
+                <span className="tool-count">{count}</span>
+              </div>
+            ))
+          ) : (
+            <p className="muted">No tool calls recorded.</p>
+          )}
+        </Section>
+
+        <PromptsPanel prompts={d.prompts} />
       </div>
     </aside>
   );

@@ -39,7 +39,7 @@ export function StatsPanel() {
       </div>
 
       <div className="chart">
-        <div className="section-title">Daily turns</div>
+        <div className="section-title">Daily prompts</div>
         <div className="bars">
           {stats.daily.map((d) => (
             <div className="bar-col" key={d.day} title={`${d.day}: ${d.turns} turns`}>

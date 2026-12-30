@@ -10,12 +10,20 @@ import { WorkspaceTree } from "./components/WorkspaceTree";
 import { SessionList } from "./components/SessionList";
 import { SessionDetail } from "./components/SessionDetail";
 import { StatsPanel } from "./components/StatsPanel";
-import { STATE_COLOR, sessionTitle } from "./format";
+import { STATE_GLYPH, sessionTitle } from "./format";
 
 type View = "sessions" | "stats";
 
 /** Selection lives in the URL (?ws=&session=&view=) so a view can be shared or reloaded. */
 const initial = new URLSearchParams(location.search);
+
+const RANK: Record<SessionSummary["state"], number> = {
+  "needs-input": 0,
+  busy: 1,
+  idle: 2,
+  unknown: 3,
+  ended: 4,
+};
 
 export function App() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -52,6 +60,16 @@ export function App() {
     history.replaceState(null, "", qs ? `?${qs}` : location.pathname);
   }, [selectedWs, selectedSession, view]);
 
+  // Escape closes the detail drawer.
+  useEffect(() => {
+    if (!selectedSession) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectedSession(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedSession]);
+
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connected = useLiveEvents(() => {
     if (debounce.current) clearTimeout(debounce.current);
@@ -73,9 +91,7 @@ export function App() {
           s.id.startsWith(q),
       );
     }
-    const rank = (s: SessionSummary) =>
-      ({ "needs-input": 0, busy: 1, idle: 2, unknown: 3, ended: 4 })[s.state];
-    return [...list].sort((a, b) => rank(a) - rank(b) || (b.lastTs ?? 0) - (a.lastTs ?? 0));
+    return [...list].sort((a, b) => RANK[a.state] - RANK[b.state] || (b.lastTs ?? 0) - (a.lastTs ?? 0));
   }, [sessions, selectedWs, query]);
 
   const runSearch = async () => {
@@ -96,7 +112,9 @@ export function App() {
         <div className="brand">ccpulse</div>
         <input
           className="search"
-          placeholder="Filter sessions…  (Enter = search transcripts)"
+          type="search"
+          aria-label="Filter sessions, or press Enter to search transcripts"
+          placeholder="Filter sessions, or press Enter to search transcripts"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -106,36 +124,39 @@ export function App() {
             if (e.key === "Enter") void runSearch();
           }}
         />
-        <div className="nav">
-          <button className={view === "sessions" ? "active" : ""} onClick={() => setView("sessions")}>
+        <nav className="nav" aria-label="Views">
+          <button type="button" className={view === "sessions" ? "active" : ""} onClick={() => setView("sessions")}>
             Sessions
           </button>
-          <button className={view === "stats" ? "active" : ""} onClick={() => setView("stats")}>
-            Stats
+          <button type="button" className={view === "stats" ? "active" : ""} onClick={() => setView("stats")}>
+            Usage
           </button>
-        </div>
-        <div className={`live-count ${connected ? "" : "offline"}`}>
+        </nav>
+        <div className={`live-count ${connected ? "" : "offline"}`} role="status">
           {connected ? (
             <>
-              <span className="live-dot" /> {live.length} live
-              {waiting.length > 0 && <span className="waiting"> · {waiting.length} need input</span>}
+              <span className="live-dot" aria-hidden="true" /> {live.length} live
+              {waiting.length > 0 && <span className="waiting"> {waiting.length} need input</span>}
             </>
           ) : (
-            "offline — reconnecting"
+            "Offline, reconnecting"
           )}
         </div>
       </header>
 
       {live.length > 0 && (
-        <div className="attention">
+        <div className="attention" aria-label="Live sessions">
           {[...waiting, ...live.filter((s) => s.state !== "needs-input")].map((s) => (
             <button
+              type="button"
               key={s.id}
               className="chip"
+              data-state={s.state}
               onClick={() => setSelectedSession(s.id)}
-              style={{ borderColor: STATE_COLOR[s.state] }}
             >
-              <span style={{ color: STATE_COLOR[s.state] }}>●</span>
+              <span className="chip-glyph" aria-hidden="true">
+                {STATE_GLYPH[s.state]}
+              </span>
               <span className="chip-name">{sessionTitle(s)}</span>
               <span className="chip-ws">{s.workspace.name}</span>
             </button>
@@ -153,15 +174,17 @@ export function App() {
         />
         <main className="main">
           {loading ? (
-            <div className="empty">Loading…</div>
+            <div className="empty">Loading sessions</div>
           ) : hits ? (
             <div className="hits">
               <div className="hits-head">
-                Transcript matches for “{query}”
-                <button onClick={() => setHits(null)}>clear</button>
+                <span>Transcript matches for “{query}”</span>
+                <button type="button" onClick={() => setHits(null)}>
+                  Clear
+                </button>
               </div>
               {hits.map((h, i) => (
-                <button key={i} className="hit" onClick={() => setSelectedSession(h.sessionId)}>
+                <button type="button" key={i} className="hit" onClick={() => setSelectedSession(h.sessionId)}>
                   <div className="hit-title">{h.title ?? h.sessionId.slice(0, 8)}</div>
                   <div className="hit-snippet">{h.snippet}</div>
                 </button>

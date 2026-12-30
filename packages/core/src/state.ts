@@ -130,6 +130,8 @@ export function buildSummaries(indexer: Indexer, resolver: WorkspaceResolver): S
       lastStopReason: null,
       mtimeMs: 0,
       sizeBytes: 0,
+      agentCount: 0,
+      models: [],
       costUsd: null,
       workspace: resolver.resolve(l.cwd),
       live: l,

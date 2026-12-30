@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   Indexer,
   Watcher,
+  agentStats,
   buildSummaries,
   groupByWorkspace,
   loadConfig,
@@ -137,12 +138,15 @@ export async function startServer(opts: ServerOptions): Promise<void> {
     if (!session) return reply.code(404).send({ error: "not found" });
     const workspace = resolver.resolve(session.cwd ?? "/");
     const live = readLiveSessions(lastWrite).find((l) => l.sessionId === id) ?? null;
+    const subagents = indexer.getSubagents(id);
     return {
       ...session,
       workspace,
       live,
       state: live ? live.state : "ended",
-      turns: indexer.getTurns(id),
+      subagents,
+      prompts: indexer.getPrompts(id),
+      agentStats: agentStats(subagents),
     };
   });
 

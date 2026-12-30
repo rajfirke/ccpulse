@@ -11,7 +11,11 @@ terminal or a local web UI. Everything runs on your machine. Nothing is sent any
 
 - **Live state per session:** `busy`, `idle`, `needs input`, or `ended`. Liveness is checked against the real process.
 - **Workspace grouping:** git repos (worktrees collapse into their main repo), parent folders you choose, and `.code-workspace` files.
-- **Usage per workspace:** tokens, turns, tool calls, and cost. Cost is shown only for models with a known price; anything else shows `n/a`.
+- **Agents fanned out:** every subagent a session launched, with its type, model, tokens, cost, run time, and a timeline of when each one ran.
+- **Every prompt you typed,** in full and in order, with copy buttons. Tool results are not counted as prompts.
+- **Cost per model:** each message is priced with the model it used, so a session that switched models adds up correctly. Models with no price show `n/a` rather than a guess.
+- **Session IDs** wrap instead of clipping, and copy on click.
+- **Usage per workspace:** tokens, prompts, tool calls, and cost.
 - **Full-text search** across every transcript.
 - **Live updates:** the web UI pushes changes over WebSocket, with no refresh.
 - **Read-only** on `~/.claude`. The one optional write, hook install, is reversible (see below).
@@ -42,7 +46,9 @@ Optional, for a global `ccpulse` command: `npm link -w packages/cli`.
 | `ccpulse top` | Live view that updates as sessions change. `q` quits. |
 | `ccpulse watch` | Logs state changes and sends macOS notifications when a session finishes or needs input. `--no-notify` to log only. |
 | `ccpulse sessions` | Session table. `--json`, `--workspace <name>`, `--all`. |
-| `ccpulse show <id>` | One session's details and its last turns. Id prefixes work. |
+| `ccpulse show <id>` | One session's details, cost by model, and its last turns. Id prefixes work. |
+| `ccpulse agents <id>` | The agents a session fanned out, with each one's model, tokens, cost, and run time. `--json` for scripts. |
+| `ccpulse prompts <id>` | Every prompt you typed in a session, in full. `--json` for scripts. |
 | `ccpulse stats` | Usage by workspace. `--days N`. |
 | `ccpulse search <text>` | Full-text search across transcripts. |
 | `ccpulse resume <id>` | Opens Terminal in the session's folder and resumes it. `--print` shows the command without running it. |
@@ -106,6 +112,8 @@ The index is a SQLite file in `~/.cache/ccpulse/`, one per Claude config root. R
 ## Cost
 
 Cost uses only known prices: a built-in table for Claude models plus your overrides. A model with no price shows `n/a`, never a guess. This keeps custom or gateway model names from showing wrong numbers. Add a model under `pricingOverrides` to get its cost.
+
+Each message is priced with the model it used, so a session that switched models adds up correctly. Subagents are priced the same way. The drawer's **Cost by model** table shows the breakdown, and a `*` marks a total that leaves out a model with no price.
 
 ## Privacy and security
 

@@ -45,10 +45,18 @@ describe("Indexer", () => {
     expect(sessions).toHaveLength(1);
     const s = sessions[0]!;
     expect(s.id).toBe("s1"); // from legacy content sessionId
-    expect(s.turnCount).toBe(2); // 1 parent + 1 subagent
+    // Prompts are the user's own: the subagent's brief is not counted as a prompt.
+    expect(s.turnCount).toBe(1);
     expect(s.assistantTurns).toBe(2);
     expect(s.usage.input).toBe(300);
     expect(s.usage.output).toBe(130);
+    expect(s.agentCount).toBe(1);
+
+    const agents = idx.getSubagents("s1");
+    expect(agents).toHaveLength(1);
+    expect(agents[0]!.agentId).toBe("agent-x");
+    expect(agents[0]!.prompt).toBe("modern prompt");
+    expect(agents[0]!.usage.input).toBe(200);
     idx.close();
   });
 

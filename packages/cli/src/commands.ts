@@ -14,8 +14,12 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  agentStats,
   buildSummaries,
   claudePaths,
+  totalTokens as usageTotal,
+  type Indexer,
+  type Session,
   configFilePath,
   groupByWorkspace,
   hookEventsPath,
@@ -237,7 +241,11 @@ export async function cmdShow(idArg: string | undefined, flags: Record<string, s
     "tokens",
     `in ${formatTokens(s.usage.input)} · out ${formatTokens(s.usage.output)} · cache-w ${formatTokens(s.usage.cacheWrite)} · cache-r ${formatTokens(s.usage.cacheRead)} · think ${formatTokens(s.usage.thinking)}`,
   );
+  kv("agents", s.agentCount ? `${s.agentCount} fanned out (see: ccpulse agents ${s.id.slice(0, 8)})` : "none");
   kv("cost", formatCost(s.costUsd));
+  for (const m of s.models) {
+    kv("  model", `${m.model} · ${m.messages} msgs · ${formatTokens(usageTotal(m.usage))} tokens · ${formatCost(m.costUsd)}`);
+  }
   kv("active", `${formatAgo(s.firstTs)} → ${formatAgo(s.lastTs)}`);
   const topTools = Object.entries(s.toolHistogram)
     .sort((a, b) => b[1] - a[1])
@@ -312,7 +320,7 @@ export async function cmdStats(flags: Record<string, string | boolean>): Promise
       .map((a) => blocks[Math.min(blocks.length - 1, Math.floor((a.turns / max) * (blocks.length - 1)))])
       .join("");
     console.log();
-    console.log(`${dim("daily turns:")} ${pc.cyan(spark)} ${dim(`(${activity.length}d)`)}`);
+    console.log(`${dim("daily prompts:")} ${pc.cyan(spark)} ${dim(`(${activity.length}d)`)}`);
   }
 }
 
@@ -477,6 +485,91 @@ export async function cmdWatch(flags: Record<string, string | boolean>): Promise
       }
     }
   }, 1000);
+}
+
+// ---------------------------------------------------------------- agents & prompts
+
+function matchSession(indexer: Indexer, idArg: string | undefined): Session | null {
+  if (!idArg) {
+    console.error("usage: ccpulse <command> <session-id-prefix>");
+    process.exitCode = 1;
+    return null;
+  }
+  const matches = indexer.listSessions().filter((s) => s.id.startsWith(idArg));
+  if (matches.length !== 1) {
+    console.error(matches.length ? `ambiguous id "${idArg}" (${matches.length} matches)` : `no session matching "${idArg}"`);
+    process.exitCode = 1;
+    return null;
+  }
+  return matches[0]!;
+}
+
+export async function cmdAgents(idArg: string | undefined, flags: Record<string, string | boolean>): Promise<void> {
+  const { indexer } = await getCtx();
+  const s = matchSession(indexer, idArg);
+  if (!s) return;
+  const agents = indexer.getSubagents(s.id);
+  if (flags.json === true) {
+    console.log(JSON.stringify(agents, null, 2));
+    return;
+  }
+  console.log(title(`agents — ${sessionTitle(s)}`));
+  console.log(dim("─".repeat(60)));
+  if (!agents.length) {
+    console.log(dim("no agents were launched in this session"));
+    return;
+  }
+  const rows = agents.map((a) => {
+    const dur = a.firstTs !== null && a.lastTs !== null ? formatDuration(a.lastTs - a.firstTs) : "—";
+    const status =
+      a.finished === true ? pc.green("finished") : a.finished === false ? pc.yellow("did not finish") : dim("unknown");
+    return [
+      a.agentType ?? "agent",
+      truncate((a.description ?? "—").replace(/\s+/g, " "), 40),
+      shortModel(a.model),
+      String(a.turns),
+      String(a.toolCalls),
+      formatTokens(usageTotal(a.usage)),
+      formatCost(a.costUsd),
+      dur,
+      status,
+    ];
+  });
+  console.log(
+    table(rows, {
+      header: ["AGENT", "DESCRIPTION", "MODEL", "TURNS", "TOOLS", "TOKENS", "COST", "RUN", "STATUS"],
+      align: ["l", "l", "l", "r", "r", "r", "r", "r", "l"],
+    }),
+  );
+  const st = agentStats(agents);
+  console.log();
+  console.log(
+    `${dim("total:")} ${st.finished} of ${st.count} finished · ${formatTokens(st.totalTokens)} tokens · ${st.pricedCount ? formatCost(st.costUsd) : "cost n/a"}`,
+  );
+}
+
+export async function cmdPrompts(idArg: string | undefined, flags: Record<string, string | boolean>): Promise<void> {
+  const { indexer } = await getCtx();
+  const s = matchSession(indexer, idArg);
+  if (!s) return;
+  const prompts = indexer.getPrompts(s.id);
+  if (flags.json === true) {
+    console.log(JSON.stringify(prompts, null, 2));
+    return;
+  }
+  console.log(title(`prompts — ${sessionTitle(s)} (${prompts.length})`));
+  console.log(dim("─".repeat(60)));
+  if (!prompts.length) {
+    console.log(dim("no prompts were recorded for this session"));
+    return;
+  }
+  prompts.forEach((p, i) => {
+    const when = p.ts ? new Date(p.ts).toLocaleString() : "";
+    const tag = p.kind === "command" ? pc.magenta(" command") : "";
+    console.log(`${dim(String(i + 1).padStart(4) + ".")} ${dim(when)}${tag}`);
+    for (const line of p.text.split("\n")) console.log(`     ${line}`);
+    console.log();
+  });
 }
 
 // ---------------------------------------------------------------- resume
